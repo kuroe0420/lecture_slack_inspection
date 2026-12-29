@@ -1,8 +1,9 @@
 """promptfoo の Python のプロバイダー。本番の判定のコード（ViolationDetector）で 1 投稿を判定する。
 
 promptfooconfig.yml の providers の config:
-  mode: decisions（新方式。既定）／luna（予備経路だけ）／llm_score（旧方式）
-  model: 判定のモデル（省略時は mode ごとの既定。decisions・luna は gpt-6-luna、llm_score は gpt-4o-mini）
+  mode: decisions（新方式。既定）／luna（予備経路だけ）／llm_score（旧方式）／bedrock（Amazon Bedrock）
+  model: 判定のモデル（省略時は mode ごとの既定。decisions・luna は gpt-6-luna、llm_score は gpt-4o-mini、
+         bedrock は us.amazon.nova-lite-v1:0）
   prompts_from_head: true なら、プロンプトを git の HEAD の版から読む（既定は false＝作業ツリーの版）
 
 prompt には投稿の本文（{{text}}）が入る。output は JSON の dict（is_violation・article_id・error など。harness.detect）
@@ -28,8 +29,9 @@ def call_api(prompt: str, options: dict, context: dict) -> dict:
     resp = {
         "output": result,
         "tokenUsage": {"prompt": tokens_in, "completion": tokens_out, "total": tokens_in + tokens_out, "cached": cached},
-        "cost": result["cost_usd"],
     }
+    if result["cost_usd"] is not None:
+        resp["cost"] = result["cost_usd"]
     if result["latency_sec"] is not None:
         resp["latencyMs"] = int(result["latency_sec"] * 1000)
     return resp

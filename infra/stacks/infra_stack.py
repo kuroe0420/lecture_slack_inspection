@@ -145,9 +145,20 @@ class InfraStack(Stack):
             "DetectionMode",
             type="String",
             default="auto",
-            allowed_values=["auto", "llm_score", "decisions", "luna"],
-            description="Violation detection mode (auto, llm_score, decisions, luna; auto resolves to llm_score if OPENAI_MODEL is gpt-4o-mini, otherwise decisions).",
+            allowed_values=["auto", "llm_score", "decisions", "luna", "bedrock"],
+            description="Violation detection mode (auto, llm_score, decisions, luna, bedrock; auto resolves to llm_score if OPENAI_MODEL is gpt-4o-mini, otherwise decisions).",
         )
+
+        bedrock_model_id = CfnParameter(
+            self,
+            "BedrockModelId",
+            type="String",
+            default="us.amazon.nova-lite-v1:0",
+            allowed_values=["us.amazon.nova-micro-v1:0", "us.amazon.nova-lite-v1:0"],
+            description="Bedrock inference profile ID used when DetectionMode is bedrock.",
+        )
+        # us. で始まる推論プロファイルは米国のリージョンから呼ぶ
+        bedrock_region = "us-east-1"
 
         min_severity_to_alert = CfnParameter(
             self,
@@ -205,6 +216,8 @@ class InfraStack(Stack):
                 "NOTION_WS_LIST_DB_ID": notion_ws_list_db_id.value_as_string,
                 "OPENAI_MODEL": openai_model.value_as_string,
                 "DETECTION_MODE": detection_mode.value_as_string,
+                "BEDROCK_MODEL_ID": bedrock_model_id.value_as_string,
+                "BEDROCK_REGION": bedrock_region,
                 "MIN_SEVERITY_TO_ALERT": min_severity_to_alert.value_as_string,
                 "USE_MOCK_OPENAI": "false",
             },
@@ -330,6 +343,8 @@ class InfraStack(Stack):
                 "NOTION_DB_ID": notion_db_id.value_as_string,
                 "NOTION_ARTICLES_DB_ID": notion_articles_db_id.value_as_string,
                 "DETECTION_MODE": detection_mode.value_as_string,
+                "BEDROCK_MODEL_ID": bedrock_model_id.value_as_string,
+                "BEDROCK_REGION": bedrock_region,
                 "USE_MOCK_OPENAI": "false",
                 "BATCH_MAX_MESSAGES_PER_INVOKE": "2000",
                 "BATCH_SLEEP_MS": "100",
@@ -386,6 +401,18 @@ class InfraStack(Stack):
         lambda_b.add_to_role_policy(runtime_policy)
         lambda_d.add_to_role_policy(runtime_policy)
         lambda_e.add_to_role_policy(runtime_policy)
+
+        # 推論プロファイルの呼び出しには、プロファイルと転送先の各リージョンのモデルの両方の許可が要る
+        nova_models = ["amazon.nova-micro-v1:0", "amazon.nova-lite-v1:0"]
+        bedrock_policy = iam.PolicyStatement(
+            actions=["bedrock:InvokeModel"],
+            resources=[
+                f"arn:aws:bedrock:us-*:{self.account}:inference-profile/us.{m}" for m in nova_models
+            ]
+            + [f"arn:aws:bedrock:us-*::foundation-model/{m}" for m in nova_models],
+        )
+        lambda_a.add_to_role_policy(bedrock_policy)
+        lambda_e.add_to_role_policy(bedrock_policy)
 
         oauth_policy = iam.PolicyStatement(
             actions=["ssm:GetParameter", "ssm:PutParameter"],

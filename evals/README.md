@@ -135,6 +135,21 @@ npx promptfoo view
 3. `promptfooconfig.yml` の `providers` に、その方式の行を足す（`label` で区別する）
 4. 同じデータセット・同じ指標（`summarize.py`）で、今の方式と比べる
 
+### Amazon Bedrock（Nova）で流す
+
+`DETECTION_MODE=bedrock` は、Converse API でツールの使用を強制して判定する（`lambda/common/bedrock_client.py`）。OpenAI のキーは要らず、AWS の認証情報（boto3 の標準の方法）と `us-east-1` のモデルの利用権が必要。リージョンは `BEDROCK_REGION` で変えられる。
+
+```bash
+cd evals/promptfoo
+npx promptfoo eval --filter-providers bedrock-lite --filter-first-n 5 --no-cache -o output/bedrock_smoke.json
+npx promptfoo eval --filter-providers bedrock-lite --repeat 3 --no-cache -o output/bedrock_lite.json
+npx promptfoo eval --filter-providers bedrock-micro --repeat 3 --no-cache -o output/bedrock_micro.json
+```
+
+- `providers` が複数あるので、**必ず `--filter-providers` で 1 つに絞る**（絞らないと全方式が流れ、`summarize.py` は混在した結果を受け付けない）。OpenAI の方式を流すときは `--filter-providers decisions`
+- ツールを使わない・出力が途中で切れる・判定の値が不正、のときは「判定の失敗」になる（違反なしにはしない）
+- 単価が未設定のモデル（今は Nova Micro）は、費用の代わりに平均トークン数を出す
+
 ---
 
 ## 注意

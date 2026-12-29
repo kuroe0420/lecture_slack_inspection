@@ -8,6 +8,7 @@ from typing import Any, Optional
 from slack_sdk import WebClient
 from openai import OpenAI
 
+from common.bedrock_client import BedrockClient, is_bedrock_mode
 from common.observability import build_context, log_info, log_error, emit_metric, Timer
 from common.notion_client import NotionClient
 from app_inspect.services.moderation import run_moderation
@@ -35,7 +36,12 @@ def lambda_handler(event: dict, context: Any) -> dict:
 
         cfg = load_config(team_id)
         slack = WebClient(token=cfg.slack_bot_token)
-        openai_client = None if cfg.use_mock_openai else OpenAI(api_key=cfg.openai_api_key)
+        if cfg.use_mock_openai:
+            llm_client = None
+        elif is_bedrock_mode():
+            llm_client = BedrockClient(region=cfg.bedrock_region)
+        else:
+            llm_client = OpenAI(api_key=cfg.openai_api_key)
         notion = NotionClient(cfg.notion_api_key, cfg.notion_db_id, cfg.notion_articles_db_id) if not dry_run else None
 
         scanned = 0
@@ -54,7 +60,7 @@ def lambda_handler(event: dict, context: Any) -> dict:
             if not text:
                 continue
 
-            result = _moderate(cfg, openai_client, text)
+            result = _moderate(cfg, llm_client, text)
             if not result.is_violation:
                 continue
 
@@ -102,7 +108,7 @@ def lambda_handler(event: dict, context: Any) -> dict:
         return _error(str(e))
 
 
-def _moderate(cfg, openai_client, text: str) -> ModerationResult:
+def _moderate(cfg, llm_client, text: str) -> ModerationResult:
     if cfg.use_mock_openai:
         is_mock = "違反" in text
         return ModerationResult(
@@ -116,8 +122,8 @@ def _moderate(cfg, openai_client, text: str) -> ModerationResult:
             method="バッチLLM",
         )
     result = run_moderation(
-        openai_client,
-        cfg.openai_model,
+        llm_client,
+        cfg.bedrock_model_id if is_bedrock_mode() else cfg.openai_model,
         text,
     )
     if result.is_violation:

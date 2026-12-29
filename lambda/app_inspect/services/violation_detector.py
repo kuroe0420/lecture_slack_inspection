@@ -124,7 +124,7 @@ class ViolationDetector:
         mode = mode_raw.strip().lower() if mode_raw else ""
         if not mode:
             mode = "auto"
-        elif mode not in ("auto", "llm_score", "decisions", "luna"):
+        elif mode not in ("auto", "llm_score", "decisions", "luna", "bedrock"):
             logger.warning("Unknown detection mode '%s', falling back to 'auto'", mode_raw)
             mode = "auto"
 
@@ -181,6 +181,9 @@ class ViolationDetector:
         elif self.detection_mode == "luna":
             result = self._judge_by_chat_pipeline(text, articles)
             method = "Luna"
+        elif self.detection_mode == "bedrock":
+            result = self._judge_by_chat_pipeline(text, articles)
+            method = "Bedrock"
         else:
             result = self._judge_by_llm(text, articles)
             method = "LLM"
@@ -285,6 +288,31 @@ class ViolationDetector:
         prompt = _render_template(prompt_template, text=text)
 
         candidate_ids = [c["id"] for c in candidates if "id" in c]
+        r = self._request_article(prompt, candidate_ids)
+        return {
+            "article_id": r.get("article_id"),
+            "reason": r.get("reason", ""),
+        }
+
+    def _request_article(self, prompt: str, candidate_ids: list[str]) -> dict:
+        properties = {
+            "article_id": {"type": "string", "enum": candidate_ids},
+            "reason": {"type": "string"},
+        }
+        required = ["article_id", "reason"]
+
+        if self.detection_mode == "bedrock":
+            r = self.client.invoke_tool(
+                self.judge_model,
+                prompt,
+                "article_choice",
+                "投稿に最も当てはまる条文を 1 つ記録する",
+                {"type": "object", "properties": properties, "required": required},
+            )
+            if r.get("article_id") not in candidate_ids:
+                raise ValueError(f"article_id is not a candidate: {r.get('article_id')}")
+            return r
+
         response_format = {
             "type": "json_schema",
             "json_schema": {
@@ -292,11 +320,8 @@ class ViolationDetector:
                 "strict": True,
                 "schema": {
                     "type": "object",
-                    "properties": {
-                        "article_id": {"type": "string", "enum": candidate_ids},
-                        "reason": {"type": "string"},
-                    },
-                    "required": ["article_id", "reason"],
+                    "properties": properties,
+                    "required": required,
                     "additionalProperties": False,
                 },
             },
@@ -308,11 +333,7 @@ class ViolationDetector:
             response_format=response_format,
         )
         content = (resp.choices[0].message.content or "").strip()
-        r = json.loads(content) if content else {}
-        return {
-            "article_id": r.get("article_id"),
-            "reason": r.get("reason", ""),
-        }
+        return json.loads(content) if content else {}
 
     def _pick_article(
         self,
@@ -443,35 +464,10 @@ class ViolationDetector:
         prompt = part1 + part2 + part3
 
         article_ids = [a["id"] for a in articles]
-        response_format = {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "warn_decision_cands",
-                "strict": True,
-                "schema": {
-                    "type": "object",
-                    "properties": {
-                        "decision": {"type": "string", "enum": ["warn", "safe"]},
-                        "candidates": {
-                            "type": "array",
-                            "items": {"type": "string", "enum": article_ids},
-                        },
-                        "reason": {"type": "string"},
-                    },
-                    "required": ["decision", "candidates", "reason"],
-                    "additionalProperties": False,
-                },
-            },
-        }
+        tag = "bedrock" if self.detection_mode == "bedrock" else "luna"
 
         try:
-            resp = self.client.chat.completions.create(
-                model=self.judge_model,
-                messages=[{"role": "user", "content": prompt}],
-                response_format=response_format,
-            )
-            content = (resp.choices[0].message.content or "").strip()
-            r = json.loads(content) if content else {}
+            r = self._request_decision(prompt, article_ids)
 
             decision = r.get("decision")
             is_warn = (decision == "warn")
@@ -501,10 +497,10 @@ class ViolationDetector:
                 article_id, step2_reason = self._pick_article(
                     text, candidate_ids, articles, step1_reason
                 )
-                final_reason = f"[luna] {step2_reason}"
+                final_reason = f"[{tag}] {step2_reason}"
             else:
                 article_id = None
-                final_reason = f"[luna] {step1_reason}"
+                final_reason = f"[{tag}] {step1_reason}"
 
             return {
                 "is_violation": is_warn,
@@ -521,3 +517,48 @@ class ViolationDetector:
                 "category": None,
                 "reason": f"LLM判定エラー: {e}",
             }
+
+    def _request_decision(self, prompt: str, article_ids: list[str]) -> dict:
+        properties = {
+            "decision": {"type": "string", "enum": ["warn", "safe"]},
+            "candidates": {
+                "type": "array",
+                "items": {"type": "string", "enum": article_ids},
+            },
+            "reason": {"type": "string"},
+        }
+        required = ["decision", "candidates", "reason"]
+
+        if self.detection_mode == "bedrock":
+            r = self.client.invoke_tool(
+                self.judge_model,
+                prompt,
+                "warn_decision_cands",
+                "投稿に警告を送るべきかの判定と、条文の候補を記録する",
+                {"type": "object", "properties": properties, "required": required},
+            )
+            # 出力がスキーマどおりとは限らない。判定が欠けたものを「違反なし」にしない
+            if r.get("decision") not in ("warn", "safe"):
+                raise ValueError(f"invalid decision: {r.get('decision')}")
+            return r
+
+        response_format = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "warn_decision_cands",
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": required,
+                    "additionalProperties": False,
+                },
+            },
+        }
+        resp = self.client.chat.completions.create(
+            model=self.judge_model,
+            messages=[{"role": "user", "content": prompt}],
+            response_format=response_format,
+        )
+        content = (resp.choices[0].message.content or "").strip()
+        return json.loads(content) if content else {}

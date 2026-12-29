@@ -31,6 +31,9 @@ def load_runs(paths: list[Path]) -> list[dict[str, dict]]:
     by_run: dict[tuple[int, int], dict[str, dict]] = defaultdict(dict)
     for fi, p in enumerate(paths):
         items = json.loads(p.read_text(encoding="utf-8"))["results"]["results"]
+        labels = sorted({(it.get("provider") or {}).get("label") or "" for it in items})
+        if len(labels) > 1:
+            sys.exit(f"{p}: 複数の providers の結果が混ざっています（{', '.join(labels)}）。--filter-providers で 1 つずつ流してください")
         seen: dict[str, int] = defaultdict(int)
         for it in items:
             v = it["vars"]
@@ -165,7 +168,10 @@ def main() -> int:
         print(f"- 判定時間（秒）: 中央値 {statistics.median(lat):.2f}、95 パーセンタイル {pct(lat, 0.95):.2f}、最大 {max(lat):.2f}")
     warn_cost = [o["cost_usd"] for o in ok if o.get("is_violation")]
     safe_cost = [o["cost_usd"] for o in ok if not o.get("is_violation")]
-    if ok:
+    if any(o.get("cost_usd") is None for o in ok):
+        calls = [c for o in ok for c in o.get("calls") or []]
+        print(f"- 費用: 単価未設定のため算出しない。1 投稿あたり平均トークン: 入力 {sum(c.get('in', 0) for c in calls) / len(ok):.0f}・出力 {sum(c.get('out', 0) for c in calls) / len(ok):.0f}")
+    elif ok:
         avg = sum(o["cost_usd"] for o in ok) / len(ok)
         line = f"- 費用: このデータセットでの 1 投稿あたり平均 {avg:.6f} ドル"
         if warn_cost and safe_cost:

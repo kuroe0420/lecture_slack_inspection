@@ -31,8 +31,9 @@ import requests  # noqa: E402
 from openai import OpenAI  # noqa: E402
 
 import app_inspect.services.violation_detector as vd  # noqa: E402
+from common.bedrock_client import DEFAULT_MODEL_ID, DEFAULT_REGION, BedrockClient  # noqa: E402
 
-MODELS = {"decisions": "gpt-6-luna", "luna": "gpt-6-luna", "llm_score": "gpt-4o-mini"}
+MODELS = {"decisions": "gpt-6-luna", "luna": "gpt-6-luna", "llm_score": "gpt-4o-mini", "bedrock": DEFAULT_MODEL_ID}
 ERROR_PREFIX = "LLM判定エラー"
 TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 RETRY_WAIT_SEC = 3.0
@@ -43,6 +44,8 @@ PRICES = {
     ("decisions", "gpt-6-luna"): {"in": 0.10, "cached": 0.10, "out": 0.0},
     ("chat", "gpt-6-luna"): {"in": 0.10, "cached": 0.01, "out": 0.50},
     ("chat", "gpt-4o-mini"): {"in": 0.15, "cached": 0.075, "out": 0.60},
+    # AWS の料金表で要確認。Nova Micro は単価を確認できていないので入れていない（費用は None になる）
+    ("bedrock", "us.amazon.nova-lite-v1:0"): {"in": 0.06, "cached": 0.06, "out": 0.24},
 }
 
 _tl = threading.local()
@@ -80,6 +83,22 @@ class RecordingClient:
         self._real = real
         self.api_key = real.api_key
         self.chat = _Chat(real.chat)
+
+
+class RecordingBedrockRuntime:
+    """boto3 の bedrock-runtime の代わり。converse のトークン数と時間を記録する（出力が壊れていても残る）"""
+
+    def __init__(self, real):
+        self._real = real
+
+    def converse(self, **kw):
+        t0 = time.time()
+        resp = self._real.converse(**kw)
+        u = resp.get("usage") or {}
+        _calls().append({"api": "bedrock", "model": kw.get("modelId"), "in": u.get("inputTokens", 0), "cached": 0,
+                         "out": u.get("outputTokens", 0), "sec": round(time.time() - t0, 3),
+                         "stop_reason": resp.get("stopReason")})
+        return resp
 
 
 _real_post = requests.post
@@ -173,6 +192,34 @@ def get_client(prompts_from_head: bool = False) -> RecordingClient:
     return _client
 
 
+_bedrock_client = None
+
+
+def get_bedrock_client(prompts_from_head: bool = False) -> BedrockClient:
+    """AWS の認証は boto3 の標準の方法を使う。評価では混雑の影響を減らすため、再試行と待ち時間を増やす"""
+    global _bedrock_client
+    with _client_lock:
+        if _bedrock_client is None:
+            import boto3
+            from botocore.config import Config
+
+            install_patches(prompts_from_head)
+            region = os.environ.get("BEDROCK_REGION") or DEFAULT_REGION
+            runtime = boto3.client(
+                "bedrock-runtime", region_name=region,
+                config=Config(connect_timeout=5, read_timeout=60,
+                              retries={"total_max_attempts": 5, "mode": "adaptive"}))
+            _bedrock_client = BedrockClient(region=region, runtime=RecordingBedrockRuntime(runtime))
+    return _bedrock_client
+
+
+def cost_or_none(calls: list[dict]) -> float | None:
+    """単価が分からない呼び出しがあれば None（0 ドルと混ぜない）"""
+    if any((c.get("api"), c.get("model")) not in PRICES for c in calls):
+        return None
+    return round(cost_of(calls), 7)
+
+
 def cost_of(calls: list[dict]) -> float:
     total = 0.0
     for c in calls:
@@ -188,7 +235,7 @@ def detect(text: str, mode: str = "decisions", model: str | None = None, retries
            prompts_from_head: bool = False) -> dict:
     """本番の ViolationDetector で 1 投稿を判定し、評価用の結果を返す（判定の失敗は error に入る）"""
     model = model or MODELS[mode]
-    client = get_client(prompts_from_head)
+    client = get_bedrock_client(prompts_from_head) if mode == "bedrock" else get_client(prompts_from_head)
     last_err = ""
     calls: list = []
     for attempt in range(retries + 1):
@@ -209,7 +256,7 @@ def detect(text: str, mode: str = "decisions", model: str | None = None, retries
         return {"error": None, "is_violation": bool(res.is_violation), "article_id": res.article_id,
                 "confidence": res.confidence, "method": res.method, "latency_sec": sec,
                 "attempts": attempt + 1, "p_warn": dec.get("p_warn"), "article_top3": dec.get("article_top3"),
-                "calls": calls, "cost_usd": round(cost_of(calls), 7)}
+                "calls": calls, "cost_usd": cost_or_none(calls)}
     return {"error": last_err, "is_violation": None, "article_id": None, "confidence": None, "method": None,
             "latency_sec": None, "attempts": retries + 1, "p_warn": None, "article_top3": None,
-            "calls": calls, "cost_usd": round(cost_of(calls), 7)}
+            "calls": calls, "cost_usd": cost_or_none(calls)}
