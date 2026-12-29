@@ -1,3 +1,49 @@
+## 最終課題での取り組み
+
+### 課題と内容
+
+PJT04「Slack監視Appの違反検知の精度向上と多言語対応」に取り組んでいます。重点は、違反ではない投稿への誤検知を減らすことと、言語による検知の差を小さくすることです。
+
+### 方式の変更点
+
+判定方式に `bedrock`（Amazon Bedrock の Nova Micro / Lite）を追加しました。`DETECTION_MODE` で切り替えます。
+
+- Converse API でツールの使用を強制し、判定を決まった形で受け取る
+- 出力が途中で切れた場合や値が不正な場合は、違反なしにせず「判定の失敗」にする
+- 実装は `lambda/common/bedrock_client.py` と `lambda/app_inspect/services/violation_detector.py`
+
+### 評価手順
+
+配布の評価データ（354件、6言語と言語混在）を promptfoo で判定し、言語別の見逃し・誤検知・再現率・適合率・判定時間・費用を出します。手順は [evals/README.md](evals/README.md) にあります。評価データと結果はリポジトリに含めません。
+
+### 追加データ
+
+現在の評価に使っているのは配布データだけです。
+
+### 評価してほしい点
+
+- 違反ではない投稿への誤検知を、見逃しを増やさずに減らせているか
+- 言語ごとの検知の差を小さくできているか
+
+### 利用している外部ライブラリ・API
+
+| 名前 | 用途 | ライセンス |
+|---|---|---|
+| boto3 | AWS（Bedrock など）の呼び出し | Apache-2.0 |
+| openai | OpenAI の判定方式 | Apache-2.0 |
+| requests | HTTP 通信 | Apache-2.0 |
+| slack_sdk | Slack API | MIT |
+| AWS CDK（aws-cdk-lib、constructs） | インフラの定義 | Apache-2.0 |
+| promptfoo | 評価の実行 | MIT |
+| PyYAML | 評価データの変換 | MIT |
+| pytest、pytest-mock | テスト | MIT |
+
+利用するサービスは AWS（Amazon Bedrock、Lambda など）、OpenAI API、Slack API、Notion API です。それぞれの利用規約に従います。
+
+このリポジトリは [Apache License 2.0](LICENSE) で公開します。
+
+---
+
 ## ディレクトリ構成
 
 ```
