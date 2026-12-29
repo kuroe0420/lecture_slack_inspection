@@ -14,7 +14,7 @@ from common.observability import Timer, build_context, emit_metric, log_error, l
 from .components.slack_event_parser import parse_slack_message_event
 from .services.config import load_config, load_signing_secret
 from .services.inspection_flow import handle_edited_message, handle_new_message
-from .services.moderation import run_moderation
+from .services.moderation import moderation_failure, run_moderation
 from .services.models import ModerationResult
 
 SERVICE = "app_inspect"
@@ -65,21 +65,20 @@ def _build_moderation_executor(
             except Exception as e:
                 log_error(context, action="fetch_local_rules", error=e)
 
-            if is_bedrock_mode():
-                llm_client = BedrockClient(region=cfg.bedrock_region)
-                model = cfg.bedrock_model_id
-            else:
-                llm_client = OpenAI(api_key=cfg.openai_api_key)
-                model = cfg.openai_model
-            log_info(context, action="info_text", text=text[:20]) # 違反対象のメッセージ最初の20文字を記録
-            
-            result = run_moderation(
-                llm_client,
-                model,
-                text,
-                extra_articles=extra_articles,
-            )
+            try:
+                if is_bedrock_mode():
+                    llm_client = BedrockClient(region=cfg.bedrock_region)
+                    model = cfg.bedrock_model_id
+                else:
+                    llm_client = OpenAI(api_key=cfg.openai_api_key)
+                    model = cfg.openai_model
+                result = run_moderation(llm_client, model, text, extra_articles=extra_articles)
+            except Exception as e:
+                log_error(context, action="moderation", error=e)
+                result = moderation_failure()
 
+        if result.failed is True:
+            emit_metric(context, "ModerationFailed", 1)
         emit_metric(context, "InferenceLatencyMs", inference_timer.ms(), unit="Milliseconds")
         return result
 
@@ -176,7 +175,10 @@ def lambda_handler(event: dict, context: Any) -> dict:
             )
 
         emit_metric(context, "TotalLatencyMs", total_timer.ms(), unit="Milliseconds")
-        write_health(SERVICE, "正常", notion_api_key=cfg.notion_api_key)
+        if response.get("body") in ("moderation_failed", "notification_failed"):
+            write_health(SERVICE, "エラー", response["body"], notion_api_key=cfg.notion_api_key)
+        else:
+            write_health(SERVICE, "正常", notion_api_key=cfg.notion_api_key)
         return response
 
     except Exception as e:

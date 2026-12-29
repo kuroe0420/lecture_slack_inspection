@@ -158,6 +158,32 @@ def _create_violation_record_and_alert(
     return {"statusCode": 200, "body": "ok"}
 
 
+def _notify_failure(context: Any, cfg: Any, event: InspectEvent, slack_client: Any) -> dict:
+    target = f"channel={event.channel_id} ts={event.message_ts}"
+    try:
+        response = slack_client.chat_getPermalink(
+            channel=event.channel_id, message_ts=event.message_ts,
+        )
+        target = response.get("permalink") or target
+    except Exception:
+        pass  # リンクを取得できなくても投稿を特定できるようにする
+
+    try:
+        response = slack_client.chat_postMessage(
+            channel=cfg.alert_private_channel_id,
+            text=f"判定できなかった投稿です。手動で確認してください。\n{target}",
+            unfurl_links=False,
+            unfurl_media=False,
+        )
+        if not response.get("ok"):
+            raise RuntimeError("notification rejected")
+    except Exception:
+        log_error(context, action="moderation_notification", error=RuntimeError("通知失敗"),
+                  channel_id=event.channel_id, message_ts=event.message_ts)
+        return {"statusCode": 200, "body": "notification_failed"}
+    return {"statusCode": 200, "body": "moderation_failed"}
+
+
 def handle_new_message(
     *,
     context: Any,
@@ -168,6 +194,8 @@ def handle_new_message(
     moderate_text: Callable[[str], ModerationResult],
 ) -> dict:
     result = moderate_text(inspect_event.text)
+    if result.failed is True:
+        return _notify_failure(context, cfg, inspect_event, slack_client)
 
     if not result.is_violation or severity_rank(result.severity) < severity_rank(cfg.min_severity_to_alert):
         log_info(context, action="judge", result="not_violation")
@@ -197,6 +225,8 @@ def handle_edited_message(
     moderate_text: Callable[[str], ModerationResult],
 ) -> dict:
     result = moderate_text(inspect_event.text)
+    if result.failed is True:
+        return _notify_failure(context, cfg, inspect_event, slack_client)
     existing_page = notion.find_violation_by_message_ts(inspect_event.message_ts)
 
     decision = decide_edit_transition(

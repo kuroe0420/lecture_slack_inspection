@@ -67,6 +67,7 @@ def test_warn_calls_twice_and_sets_article(articles_file):
 def test_safe_calls_once(articles_file):
     result, runtime = _detect(articles_file, [_decision("safe", [])])
     assert runtime.converse.call_count == 1
+    assert result.failed is False
     assert result.is_violation is False
     assert result.article_id is None
 
@@ -95,6 +96,7 @@ def test_tool_is_forced_and_article_ids_are_in_schema(articles_file):
 def test_broken_output_is_a_failure_not_safe(articles_file, response):
     result, _ = _detect(articles_file, [response])
     assert result.reason.startswith("LLM判定エラー")
+    assert result.failed is True
     assert result.is_violation is False
 
 

@@ -32,6 +32,9 @@ def run_moderation(
         )
         result = detector.detect(message_text, extra_articles=extra_articles)
 
+        if result.failed is True:
+            print(f"Detection error: {result.reason}")
+            return moderation_failure(result.method)
         return normalize_result({
             "is_violation": result.is_violation,
             "severity": _confidence_to_severity(result.confidence),
@@ -44,8 +47,11 @@ def run_moderation(
         })
     except Exception as e:
         print(f"Detection error: {e}")
-        return normalize_result({
-            "is_violation": False,
-            "rationale": f"Error: {e}",
-            "method": None,
-        })
+        return moderation_failure()
+
+
+def moderation_failure(method: Optional[str] = None) -> ModerationResult:
+    return ModerationResult(
+        is_violation=False, failed=True, severity="low", categories=[],
+        rationale="判定できなかった", recommended_reply="", method=method,
+    )

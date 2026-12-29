@@ -15,6 +15,7 @@ class ModerationResult:
     confidence: float = 0.0
     article_id: str | None = None
     method: str | None = None
+    failed: bool = False
 
 
 @dataclass(frozen=True)

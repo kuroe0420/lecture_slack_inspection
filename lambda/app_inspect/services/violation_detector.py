@@ -107,6 +107,7 @@ class DetectionResult:
     article_id: Optional[str]
     category: Optional[str]
     reason: str
+    failed: bool = False
 
 
 class ViolationDetector:
@@ -208,6 +209,7 @@ class ViolationDetector:
             article_id=aid,
             category=category,
             reason=reason,
+            failed=result.get("failed", False),
         )
 
     def _normalize_article_id(self, article_id: Optional[str]) -> Optional[str]:
@@ -253,7 +255,9 @@ class ViolationDetector:
             content = (resp.choices[0].message.content or "").strip()
             r = json.loads(content) if content else {}
 
-            score = r.get("violation_score", 0)
+            score = r.get("violation_score")
+            if type(score) not in (int, float) or not 0 <= score <= 100:
+                raise ValueError("invalid violation_score")
 
             return {
                 "is_violation": score >= 51,
@@ -264,6 +268,7 @@ class ViolationDetector:
             }
         except Exception as e:
             return {
+                "failed": True,
                 "is_violation": False,
                 "confidence": 0.0,
                 "article_id": None,
@@ -414,7 +419,8 @@ class ViolationDetector:
         if p_warn is None:
             raise ValueError("warn probability is missing in verdict answer")
 
-        p_warn = float(p_warn)
+        if type(p_warn) not in (int, float) or not 0 <= p_warn <= 1:
+            raise ValueError("invalid warn probability")
 
         article_ans = next((ans for ans in answers if ans.get("name") == "article"), None)
         if not article_ans:
@@ -470,6 +476,8 @@ class ViolationDetector:
             r = self._request_decision(prompt, article_ids)
 
             decision = r.get("decision")
+            if decision not in ("warn", "safe"):
+                raise ValueError("invalid decision")
             is_warn = (decision == "warn")
             step1_reason = r.get("reason", "")
 
@@ -480,7 +488,7 @@ class ViolationDetector:
 
             candidate_ids = []
             for cid in raw_candidates:
-                if cid in valid_ids and cid not in candidate_ids:
+                if isinstance(cid, str) and cid in valid_ids and cid not in candidate_ids:
                     candidate_ids.append(cid)
                     if len(candidate_ids) == TOP_K:
                         break
@@ -511,6 +519,7 @@ class ViolationDetector:
             }
         except Exception as e:
             return {
+                "failed": True,
                 "is_violation": False,
                 "confidence": 0.0,
                 "article_id": None,
@@ -538,8 +547,6 @@ class ViolationDetector:
                 {"type": "object", "properties": properties, "required": required},
             )
             # 出力がスキーマどおりとは限らない。判定が欠けたものを「違反なし」にしない
-            if r.get("decision") not in ("warn", "safe"):
-                raise ValueError(f"invalid decision: {r.get('decision')}")
             return r
 
         response_format = {

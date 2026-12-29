@@ -47,6 +47,7 @@ def lambda_handler(event: dict, context: Any) -> dict:
         scanned = 0
         violations = 0
         duplicates = 0
+        failed_ts = []
         next_oldest: Optional[str] = None
 
         for msg in iter_channel_messages(slack, channel_id, oldest=oldest, latest=latest, sleep_ms=cfg.sleep_ms):
@@ -61,6 +62,9 @@ def lambda_handler(event: dict, context: Any) -> dict:
                 continue
 
             result = _moderate(cfg, llm_client, text)
+            if result.failed is True:
+                failed_ts.append(msg["ts"])
+                continue
             if not result.is_violation:
                 continue
 
@@ -100,6 +104,10 @@ def lambda_handler(event: dict, context: Any) -> dict:
             "dry_run": dry_run,
             "next_oldest": next_oldest,
         }
+        if failed_ts:
+            emit_metric(ctx, "ModerationFailed", len(failed_ts))
+            result.update(failed_ts=failed_ts, failed_count=len(failed_ts),
+                          notice="判定できなかった投稿を手動で確認してください。")
         log_info(ctx, action="batch_done", **result)
         return result
 
