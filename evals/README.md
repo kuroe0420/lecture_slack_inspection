@@ -46,6 +46,7 @@ evals/
     ├── harness.py          # 判定を呼ぶ共通の部分（記録・再試行・失敗の印・費用）
     ├── load_dataset.py     # データセット（CSV / JSONL）→ promptfoo のテストケース（YAML）
     ├── summarize.py        # promptfoo の結果 → 言語別の指標
+    ├── compare.py          # 改善の前後の比較と、採用の条件の確認
     ├── datasets/           # 変換したテストケース（.gitignore 済み。commit しない）
     └── output/             # 結果（投稿の本文を含む。commit しない）
 ```
@@ -111,12 +112,16 @@ npx promptfoo eval --filter-first-n 5 --no-cache -o output/smoke.json
 # 言語別の指標（Markdown）。--csv で言語別の表を CSV にも書く
 ../.venv/bin/python summarize.py output/results.json --csv output/summary.csv
 
+# 改善の前後を比べる（--target は狙った指標。fp: 誤検知、fn: 見逃し）
+../.venv/bin/python compare.py --before output/base.json --after output/new.json --target fp
+
 # 1 件ずつの判定を画面で見る
 npx promptfoo view
 ```
 
 - promptfoo の合否（`Detection`）は「違反かどうかの一致」。判定の失敗は不合格になり、理由に「判定の失敗」と出る。**集計（`summarize.py`）では、失敗を取りこぼしと分けて数える**
 - `Article` は参考の指標（合否に入れない）。正しく警告した投稿だけを見る
+- `compare.py` は、見逃しが全体で増えていないか、どの言語も 2 件以上増えていないか、狙った指標の改善が 3 回の幅より大きいか、判定が 30 秒以内かを出す。ここでの見逃しには、違反の投稿で判定に失敗した分も含む
 
 ---
 
